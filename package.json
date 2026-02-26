@@ -1,0 +1,14 @@
+{
+  "name": "MusicRunner",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "private": true,
+  "dependencies": {
+    "yt-search": "^2.13.1"
+  }
+}

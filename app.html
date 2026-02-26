@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>MusicRunner</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #1a1a2e;
+      color: #e0e0e0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 40px 20px;
+    }
+    h1 { color: #e94560; margin-bottom: 10px; }
+    .subtitle { color: #888; margin-bottom: 30px; }
+    #status {
+      font-size: 1.2em;
+      padding: 12px 24px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      background: #16213e;
+    }
+    #status.listening { color: #4ecca3; }
+    #status.error { color: #e94560; }
+    #log {
+      width: 100%;
+      max-width: 600px;
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      background: #16213e;
+      border-radius: 8px;
+      font-family: 'Consolas', monospace;
+      font-size: 0.9em;
+      line-height: 1.6;
+    }
+    .log-entry { margin-bottom: 4px; }
+    .log-phrase { color: #4ecca3; }
+    .log-match { color: #e94560; font-weight: bold; }
+    .log-partial { color: #666; }
+    #commands {
+      width: 100%;
+      max-width: 600px;
+      margin-bottom: 20px;
+    }
+    #commands h2 { color: #4ecca3; margin-bottom: 8px; font-size: 1em; }
+    .cmd {
+      display: flex;
+      justify-content: space-between;
+      padding: 6px 12px;
+      background: #16213e;
+      border-radius: 4px;
+      margin-bottom: 4px;
+      font-size: 0.85em;
+    }
+    .cmd-phrase { color: #e94560; }
+    .cmd-query { color: #666; font-style: italic; }
+    #player-wrap {
+      width: 100%;
+      max-width: 600px;
+      aspect-ratio: 16 / 9;
+      margin-bottom: 20px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #000;
+      display: none;
+    }
+    #player-wrap.active { display: block; }
+    #player {
+      width: 100%;
+      height: 100%;
+      border: none;
+    }
+    .unsupported {
+      background: #e94560;
+      color: white;
+      padding: 20px;
+      border-radius: 8px;
+      text-align: center;
+      max-width: 600px;
+    }
+  </style>
+</head>
+<body>
+  <h1>MusicRunner</h1>
+  <p class="subtitle">Голосовое управление YouTube</p>
+  <div id="status">Загрузка...</div>
+  <div id="player-wrap">
+    <div id="player"></div>
+  </div>
+  <div id="commands"></div>
+  <div id="log"></div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script>
+    const statusEl = document.getElementById('status');
+    const logEl = document.getElementById('log');
+    const commandsEl = document.getElementById('commands');
+    const playerWrap = document.getElementById('player-wrap');
+
+    let commands = [];
+    let ytPlayer = null;
+    let lastTriggered = 0;
+    const COOLDOWN = 3000;
+
+    function log(text, className) {
+      const div = document.createElement('div');
+      div.className = 'log-entry ' + (className || '');
+      div.textContent = text;
+      logEl.prepend(div);
+    }
+
+    // Проверка поддержки
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      document.body.innerHTML = '<div class="unsupported">Браузер не поддерживает Web Speech API.<br>Используй Google Chrome.</div>';
+      throw new Error('Speech API not supported');
+    }
+
+    // Загрузка команд
+    fetch('/api/commands')
+      .then(r => r.json())
+      .then(data => {
+        commands = data;
+        let html = '<h2>Команды:</h2>';
+        commands.forEach(cmd => {
+          html += `<div class="cmd"><span class="cmd-phrase">"${cmd.phrase}"</span><span class="cmd-query">${cmd.query}</span></div>`;
+        });
+        commandsEl.innerHTML = html;
+        startListening();
+      });
+
+    function startListening() {
+      const recognition = new SpeechRecognition();
+      recognition.lang = 'ru-RU';
+      recognition.continuous = true;
+      recognition.interimResults = true;
+
+      recognition.onstart = () => {
+        statusEl.textContent = 'Слушаю...';
+        statusEl.className = 'listening';
+      };
+
+      recognition.onresult = (event) => {
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          const text = result[0].transcript.trim().toLowerCase();
+
+          if (result.isFinal) {
+            log(`Распознано: "${text}"`, 'log-phrase');
+            checkCommands(text);
+          } else {
+            // Частичный результат — обновляем статус
+            statusEl.textContent = `Слушаю... "${text}"`;
+          }
+        }
+      };
+
+      recognition.onerror = (event) => {
+        if (event.error === 'no-speech') return; // Тишина — норм
+        log(`Ошибка: ${event.error}`, '');
+        statusEl.textContent = 'Ошибка: ' + event.error;
+        statusEl.className = 'error';
+      };
+
+      recognition.onend = () => {
+        // Перезапуск при остановке
+        setTimeout(() => recognition.start(), 100);
+      };
+
+      recognition.start();
+    }
+
+    async function searchVideo(query) {
+      const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+      if (!res.ok) return null;
+      return await res.json();
+    }
+
+    function playVideo(videoId) {
+      playerWrap.className = 'active';
+      if (ytPlayer) {
+        ytPlayer.loadVideoById(videoId);
+        ytPlayer.unMute();
+        ytPlayer.setVolume(100);
+      } else {
+        ytPlayer = new YT.Player('player', {
+          videoId,
+          playerVars: { autoplay: 1, mute: 1 },
+          events: {
+            onReady: (e) => {
+              e.target.playVideo();
+            },
+            onStateChange: (e) => {
+              if (e.data === YT.PlayerState.PLAYING) {
+                e.target.unMute();
+                e.target.setVolume(100);
+              }
+            },
+          },
+        });
+      }
+    }
+
+    async function checkCommands(text) {
+      const now = Date.now();
+      if (now - lastTriggered < COOLDOWN) return;
+
+      for (const cmd of commands) {
+        if (text.includes(cmd.phrase.toLowerCase())) {
+          lastTriggered = now;
+          log(`Ищу: "${cmd.query}"...`, 'log-match');
+          const result = await searchVideo(cmd.query);
+          if (result && result.videoId) {
+            log(`Играю: ${result.title}`, 'log-match');
+            playVideo(result.videoId);
+          } else {
+            log('Ничего не найдено', '');
+          }
+          return;
+        }
+      }
+    }
+  </script>
+</body>
+</html>
